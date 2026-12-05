@@ -61,3 +61,52 @@ export function formatClockDisplay(
   const hour24 = pad2(hours);
   return includeSeconds ? `${hour24}:${minutes}:${seconds}` : `${hour24}:${minutes}`;
 }
+
+const SHORT_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+
+function isSameCalendarDay(a: Date, b: Date): boolean {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
+export function formatDurationCompact(diffMs: number): string {
+  const totalMinutes = Math.max(1, Math.ceil(Math.max(0, diffMs) / 60000));
+  if (totalMinutes < 60) {
+    return `${totalMinutes} min`;
+  }
+  if (totalMinutes < 1440) {
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
+  }
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  return hours === 0 ? `${days}d` : `${days}d ${hours}h`;
+}
+
+export function formatNextOccurrenceLabel(
+  target: Date,
+  now: Date,
+  timeFormat: TimeFormat = '12h',
+  options?: { includeCountdown?: boolean }
+): string {
+  const timeStr = formatClockDisplay(target, timeFormat, false);
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+
+  let dayPrefix = '';
+  if (!isSameCalendarDay(target, now)) {
+    dayPrefix = isSameCalendarDay(target, tomorrow)
+      ? 'Tomorrow, '
+      : `${SHORT_WEEKDAYS[target.getDay()]}, `;
+  }
+
+  if (options?.includeCountdown === false) {
+    return `${dayPrefix}${timeStr}`;
+  }
+
+  const countdown = formatDurationCompact(target.getTime() - now.getTime());
+  return `${dayPrefix}${timeStr} (in ${countdown})`;
+}

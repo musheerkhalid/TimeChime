@@ -1,6 +1,6 @@
 require 'json'
 
-package = JSON.parse(File.read(File.join(__dir__, 'package.json')))
+package = JSON.parse(File.read(File.join(__dir__, '..', 'package.json')))
 
 Pod::Spec.new do |s|
   s.name           = 'TimeChimeNative'
@@ -12,7 +12,7 @@ Pod::Spec.new do |s|
   s.homepage       = 'https://github.com/musheerkhalid/TimeChime'
   s.platforms      = { :ios => '16.4' }
   s.swift_version  = '5.9'
-  s.source         = { git: '' }
+  s.source         = { git: 'https://github.com/musheerkhalid/TimeChime.git' }
   s.static_framework = true
 
   s.dependency 'ExpoModulesCore'

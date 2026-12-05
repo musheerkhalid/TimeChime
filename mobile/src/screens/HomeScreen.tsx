@@ -3,6 +3,7 @@ import Slider from '@react-native-community/slider';
 import { StatusBar } from 'expo-status-bar';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   AppState,
   Platform,
@@ -21,6 +22,7 @@ import { formatAnnouncement } from '../core/announcementFormatter';
 import { evaluateSchedule } from '../core/scheduleCalculator';
 import {
   formatClockDisplay,
+  formatNextOccurrenceLabel,
   formatTimeOfDay,
   nearestQuarterSlot,
   toCanonicalSlotKey,
@@ -39,9 +41,12 @@ import { playChime, playPreview, stopPlayback } from '../services/audioService';
 import {
   configureForegroundNotificationHandler,
   getNotificationPermissionStatus,
+  markForegroundChimePlayed,
+  openBatteryOptimizationSettingsForAndroid,
   openExactAlarmPermissionSettings,
   requestNotificationPermissions,
   rescheduleBackgroundChimes,
+  triggerAndroidTestAlarm,
   type NotificationScheduleSummary,
 } from '../services/notificationScheduler';
 import {
@@ -93,33 +98,63 @@ export function HomeScreen() {
     scheduledCount: 0,
     permissionGranted: false,
     exactAlarmPermissionGranted: false,
+    ignoringBatteryOptimizations: false,
+    stagedFileCount: 0,
     nextScheduledAt: null,
+    lastAlarmFiredMs: null,
+    lastAlarmStatus: null,
+    lastAlarmError: null,
     usingNativeAudioParity: false,
   });
 
   const [pickerTarget, setPickerTarget] = useState<'start' | 'end' | null>(null);
+  const [isRefreshingSchedule, setIsRefreshingSchedule] = useState(false);
 
   const lastAnnouncedMsRef = useRef<number | null>(null);
   const settingsRef = useRef<TimeChimeSettings>(settings);
-  const scheduleModeRef = useRef<NotificationScheduleSummary['mode']>('disabled');
   const lastScheduleKeyRef = useRef<string>('');
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
 
   settingsRef.current = settings;
-  scheduleModeRef.current = scheduleSummary.mode;
 
   const { colors, resolvedTheme } = useThemeColors(settings.theme);
 
-  const syncBackgroundSchedule = useCallback(async (targetSettings: TimeChimeSettings) => {
-    try {
-      const summary = await rescheduleBackgroundChimes(targetSettings, new Date());
-      scheduleModeRef.current = summary.mode;
-      setPermissionGranted(summary.permissionGranted);
-      setScheduleSummary(summary);
-    } catch {
-      setSaveStatus('Background schedule sync failed — foreground chimes remain active.');
-    }
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
+
+  const syncBackgroundSchedule = useCallback(
+    async (
+      targetSettings: TimeChimeSettings,
+      options?: { force?: boolean }
+    ): Promise<NotificationScheduleSummary | null> => {
+      try {
+        const summary = await rescheduleBackgroundChimes(targetSettings, new Date(), {
+          force: options?.force,
+          onBackgroundStagingComplete: (stagedCount) => {
+            if (mountedRef.current) {
+              setScheduleSummary((prev) => ({ ...prev, stagedFileCount: stagedCount }));
+            }
+          },
+        });
+        if (mountedRef.current) {
+          setPermissionGranted(summary.permissionGranted);
+          setScheduleSummary(summary);
+        }
+        return summary;
+      } catch {
+        if (mountedRef.current) {
+          setSaveStatus('Background schedule sync failed — foreground chimes remain active.');
+        }
+        return null;
+      }
+    },
+    []
+  );
 
   // Initial load of persisted settings and permissions
   useEffect(() => {
@@ -138,8 +173,10 @@ export function HomeScreen() {
       setIsLoaded(true);
       setSaveStatus('Settings automatically saved on device.');
 
-      lastScheduleKeyRef.current = buildScheduleKey(loaded);
-      await syncBackgroundSchedule(loaded);
+      const summary = await syncBackgroundSchedule(loaded);
+      if (active && summary) {
+        lastScheduleKeyRef.current = buildScheduleKey(loaded);
+      }
     })();
 
     return () => {
@@ -160,11 +197,9 @@ export function HomeScreen() {
       const evalResult = evaluateSchedule(current, currentSettings, lastAnnouncedMsRef.current);
 
       if (evalResult.shouldTriggerNow) {
-        lastAnnouncedMsRef.current = evalResult.currentSlotBoundary.getTime();
-        // On native Android, AlarmManager + TimeChimePlaybackService already plays scheduled chimes even when foregrounded
-        if (scheduleModeRef.current === 'android-exact-alarm') {
-          return;
-        }
+        const boundaryMs = evalResult.currentSlotBoundary.getTime();
+        lastAnnouncedMsRef.current = boundaryMs;
+        void markForegroundChimePlayed(boundaryMs);
         const slot = toCanonicalSlotKey(
           currentSettings.selectedVoiceId,
           evalResult.currentSlotBoundary.getHours(),
@@ -215,16 +250,21 @@ export function HomeScreen() {
       void (async () => {
         try {
           await saveSettings(settings);
-          setSaveStatus(`Settings saved (${formatClockDisplay(new Date(), '24h', true)})`);
           if (scheduleChanged) {
-            lastScheduleKeyRef.current = scheduleKey;
-            await syncBackgroundSchedule(settings);
+            setSaveStatus('Updating schedule...');
+            const summary = await syncBackgroundSchedule(settings);
+            if (summary) {
+              lastScheduleKeyRef.current = scheduleKey;
+              setSaveStatus(`Schedule updated (${formatClockDisplay(new Date(), '24h', true)})`);
+            }
+          } else {
+            setSaveStatus(`Settings saved (${formatClockDisplay(new Date(), '24h', true)})`);
           }
         } catch {
           setSaveStatus('Failed to save settings.');
         }
       })();
-    }, 500);
+    }, 300);
 
     return () => {
       if (saveTimerRef.current) {
@@ -287,13 +327,12 @@ export function HomeScreen() {
     }
     if (evaluation.nextOccurrence) {
       const target = evaluation.nextOccurrence;
-      const diffMs = Math.max(0, target.getTime() - now.getTime());
-      const remainingMin = Math.max(1, Math.ceil(diffMs / 60000));
-      const formattedTime = formatClockDisplay(target, settings.timeFormat, false);
       const lang = getVoiceLanguage(selectedVoice.id);
       const phrase = formatAnnouncement(target, lang);
       return {
-        headline: `${formattedTime} (in ${remainingMin} min)`,
+        headline: formatNextOccurrenceLabel(target, now, settings.timeFormat, {
+          includeCountdown: true,
+        }),
         phrase: `"${phrase}"`,
       };
     }
@@ -302,6 +341,17 @@ export function HomeScreen() {
       phrase: '(No upcoming chime scheduled)',
     };
   }, [settings.enabled, settings.paused, settings.timeFormat, evaluation.nextOccurrence, now, selectedVoice.id]);
+
+  const isEmptyWindow =
+    !settings.activeWindow.allDay &&
+    settings.activeWindow.start.hour === settings.activeWindow.end.hour &&
+    settings.activeWindow.start.minute === settings.activeWindow.end.minute;
+
+  const todayWeekday = now.getDay() as DayOfWeek;
+  const todayWeekdayName =
+    WEEKDAYS.find((w) => w.day === todayWeekday)?.full ?? 'Today';
+  const isTodayDisabled =
+    settings.activeDays.length > 0 && !settings.activeDays.includes(todayWeekday);
 
   const filteredVoices = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -334,8 +384,8 @@ export function HomeScreen() {
     switch (scheduleSummary.mode) {
       case 'android-exact-alarm':
         return scheduleSummary.exactAlarmPermissionGranted
-          ? 'Android Exact Alarm active'
-          : 'Android Alarm active (exact permission needed)';
+          ? 'Exact Alarm active'
+          : 'Delayed (inexact) — allow Exact Alarms';
       case 'repeating':
         return `Repeating indefinitely (${scheduleSummary.scheduledCount} triggers)`;
       case 'rolling':
@@ -352,6 +402,21 @@ export function HomeScreen() {
     !settings.paused &&
     settings.notificationsEnabled &&
     !scheduleSummary.exactAlarmPermissionGranted;
+
+  const showAndroidBatteryPrompt =
+    Platform.OS === 'android' &&
+    isAndroidAlarmAvailable() &&
+    settings.enabled &&
+    !settings.paused &&
+    settings.notificationsEnabled &&
+    !scheduleSummary.ignoringBatteryOptimizations;
+
+  const showAndroidTestAlarmButton =
+    Platform.OS === 'android' &&
+    isAndroidAlarmAvailable() &&
+    settings.enabled &&
+    !settings.paused &&
+    settings.notificationsEnabled;
 
   const isWeekendOff =
     !settings.activeDays.includes(6) && !settings.activeDays.includes(0);
@@ -442,6 +507,65 @@ export function HomeScreen() {
     }
   };
 
+  const handleTestAlarm10s = async () => {
+    try {
+      const res = await triggerAndroidTestAlarm(settings, 10);
+      if (!res?.scheduled) {
+        Alert.alert('Test Alarm Unavailable', 'Could not schedule a test alarm on this device.');
+        return;
+      }
+      const caveat = res.exactAlarmAllowed
+        ? 'Lock your screen or switch apps — the chime should play in ~10 seconds.'
+        : 'Exact Alarms permission is currently disabled, so the system may delay this test alarm until you allow Exact Alarms.';
+      Alert.alert('10-Second Test Alarm Armed', caveat);
+    } catch {
+      Alert.alert('Test Alarm Error', 'Failed to schedule the 10-second test alarm.');
+    }
+  };
+
+  const handleRefreshSchedule = async () => {
+    if (isRefreshingSchedule || !isLoaded) return;
+
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+
+    const latestSettings = settingsRef.current;
+    setIsRefreshingSchedule(true);
+    setNow(new Date());
+    setSaveStatus('Refreshing schedule...');
+
+    try {
+      await saveSettings(latestSettings);
+      const summary = await syncBackgroundSchedule(latestSettings, { force: true });
+      if (summary) {
+        lastScheduleKeyRef.current = buildScheduleKey(latestSettings);
+        if (summary.nextScheduledAt) {
+          const nextLabel = formatNextOccurrenceLabel(
+            summary.nextScheduledAt,
+            new Date(),
+            latestSettings.timeFormat,
+            { includeCountdown: false }
+          );
+          setSaveStatus(`Schedule refreshed · Next: ${nextLabel}`);
+        } else if (summary.mode === 'disabled') {
+          setSaveStatus('Schedule refreshed · Background chimes disabled');
+        } else if (summary.mode === 'paused') {
+          setSaveStatus('Schedule refreshed · Announcements paused');
+        } else {
+          setSaveStatus('Schedule refreshed · Outside active window');
+        }
+      }
+    } catch {
+      setSaveStatus('Failed to refresh schedule.');
+    } finally {
+      if (mountedRef.current) {
+        setIsRefreshingSchedule(false);
+      }
+    }
+  };
+
   const handleResetDefaults = () => {
     Alert.alert(
       'Reset Defaults',
@@ -468,6 +592,7 @@ export function HomeScreen() {
   };
 
   const handleConfirmTimePicker = (picked: TimeOfDay) => {
+    setNow(new Date());
     if (pickerTarget === 'start') {
       updateSettings((prev) => ({
         ...prev,
@@ -642,6 +767,41 @@ export function HomeScreen() {
           </View>
         </View>
 
+        {showAndroidExactAlarmPrompt && (
+          <View
+            style={[
+              styles.card,
+              {
+                backgroundColor: colors.warningSubtle,
+                borderColor: colors.warning,
+              },
+            ]}
+          >
+            <View style={styles.bannerHeaderRow}>
+              <Ionicons name="warning-outline" size={18} color={colors.warning} />
+              <Text style={[styles.bannerTitle, { color: colors.warning }]}>
+                Allow Exact Alarms for On-Time Chimes
+              </Text>
+            </View>
+            <Text style={[styles.bannerBody, { color: colors.textPrimary }]}>
+              Your device blocks on-time background chimes until "Alarms & reminders" permission is
+              enabled for Time Chime. Without it, chimes can be delayed by 10–15+ minutes.
+            </Text>
+            <Pressable
+              onPress={() => void openExactAlarmPermissionSettings()}
+              style={[
+                styles.bgActionBtn,
+                { backgroundColor: colors.warning, borderColor: colors.warning },
+              ]}
+            >
+              <Ionicons name="alarm-outline" size={14} color="#FFFFFF" />
+              <Text style={[styles.bgActionText, { color: '#FFFFFF' }]}>
+                Open Alarms & Reminders Permission
+              </Text>
+            </Pressable>
+          </View>
+        )}
+
         {/* 1. SCHEDULE & INTERVAL */}
         <View
           style={[
@@ -765,6 +925,20 @@ export function HomeScreen() {
             </Text>
           </View>
 
+          {isEmptyWindow && (
+            <View
+              style={[
+                styles.helperNote,
+                { backgroundColor: colors.warningSubtle, borderColor: colors.warning },
+              ]}
+            >
+              <Text style={[styles.helperNoteText, { color: colors.warning }]}>
+                Start and End times are identical — pick a different End time or turn on 24 Hours
+                / All Day.
+              </Text>
+            </View>
+          )}
+
           <View style={styles.weekdayHeaderRow}>
             <Text style={[styles.fieldLabel, { color: colors.textSecondary, marginBottom: 0 }]}>
               Active Weekdays
@@ -823,6 +997,33 @@ export function HomeScreen() {
               );
             })}
           </View>
+
+          {settings.activeDays.length === 0 ? (
+            <View
+              style={[
+                styles.helperNote,
+                { backgroundColor: colors.warningSubtle, borderColor: colors.warning },
+              ]}
+            >
+              <Text style={[styles.helperNoteText, { color: colors.warning }]}>
+                No active weekdays selected — pick at least one day to enable chimes.
+              </Text>
+            </View>
+          ) : (
+            isTodayDisabled && (
+              <View
+                style={[
+                  styles.helperNote,
+                  { backgroundColor: colors.warningSubtle, borderColor: colors.warning },
+                ]}
+              >
+                <Text style={[styles.helperNoteText, { color: colors.warning }]}>
+                  Today ({todayWeekdayName}) is off in Active Weekdays — enable it above or tap All
+                  Days to hear chimes today.
+                </Text>
+              </View>
+            )
+          )}
 
           <View style={styles.inlineToggleRow}>
             <Text style={[styles.toggleText, { color: colors.textSecondary }]}>
@@ -1151,7 +1352,11 @@ export function HomeScreen() {
                   styles.statusBadge,
                   {
                     backgroundColor:
-                      scheduleSummary.mode === 'android-exact-alarm' || permissionGranted
+                      scheduleSummary.mode === 'android-exact-alarm'
+                        ? scheduleSummary.exactAlarmPermissionGranted
+                          ? colors.successSubtle
+                          : colors.warningSubtle
+                        : permissionGranted
                         ? colors.successSubtle
                         : colors.warningSubtle,
                   },
@@ -1162,14 +1367,20 @@ export function HomeScreen() {
                     styles.statusBadgeText,
                     {
                       color:
-                        scheduleSummary.mode === 'android-exact-alarm' || permissionGranted
+                        scheduleSummary.mode === 'android-exact-alarm'
+                          ? scheduleSummary.exactAlarmPermissionGranted
+                            ? colors.success
+                            : colors.warning
+                          : permissionGranted
                           ? colors.success
                           : colors.warning,
                     },
                   ]}
                 >
                   {scheduleSummary.mode === 'android-exact-alarm'
-                    ? 'NATIVE ALARM SERVICE'
+                    ? scheduleSummary.exactAlarmPermissionGranted
+                      ? 'EXACT ALARM ACTIVE'
+                      : 'EXACT ALARM NEEDED'
                     : permissionGranted
                     ? 'NOTIFICATIONS ALLOWED'
                     : 'PERMISSION NEEDED'}
@@ -1198,60 +1409,149 @@ export function HomeScreen() {
               </Pressable>
             )}
 
-            <Pressable
-              onPress={
-                scheduleSummary.mode === 'android-exact-alarm' || permissionGranted
-                  ? () => void syncBackgroundSchedule(settings)
-                  : () => void handleEnableNotifications()
-              }
-              style={[
-                styles.bgActionBtn,
-                {
-                  backgroundColor:
-                    scheduleSummary.mode === 'android-exact-alarm' || permissionGranted
-                      ? colors.cardBackground
-                      : colors.accent,
-                  borderColor:
-                    scheduleSummary.mode === 'android-exact-alarm' || permissionGranted
-                      ? colors.border
-                      : colors.accent,
-                },
-              ]}
-            >
-              <Ionicons
-                name={
-                  scheduleSummary.mode === 'android-exact-alarm' || permissionGranted
-                    ? 'refresh-outline'
-                    : 'notifications-outline'
-                }
-                size={14}
-                color={
-                  scheduleSummary.mode === 'android-exact-alarm' || permissionGranted
-                    ? colors.textPrimary
-                    : colors.accentForeground
-                }
-              />
-              <Text
+            {!permissionGranted && (
+              <Pressable
+                onPress={() => void handleEnableNotifications()}
                 style={[
-                  styles.bgActionText,
+                  styles.bgActionBtn,
                   {
-                    color:
-                      scheduleSummary.mode === 'android-exact-alarm' || permissionGranted
-                        ? colors.textPrimary
-                        : colors.accentForeground,
+                    backgroundColor: colors.accent,
+                    borderColor: colors.accent,
                   },
                 ]}
               >
-                {scheduleSummary.mode === 'android-exact-alarm' || permissionGranted
-                  ? 'Refresh Schedule'
-                  : 'Enable Notifications'}
-              </Text>
-            </Pressable>
+                <Ionicons
+                  name="notifications-outline"
+                  size={14}
+                  color={colors.accentForeground}
+                />
+                <Text style={[styles.bgActionText, { color: colors.accentForeground }]}>
+                  Enable Notifications
+                </Text>
+              </Pressable>
+            )}
+
+            {showAndroidBatteryPrompt && (
+              <Pressable
+                onPress={() => void openBatteryOptimizationSettingsForAndroid()}
+                style={[
+                  styles.bgActionBtn,
+                  {
+                    backgroundColor: colors.cardBackground,
+                    borderColor: colors.border,
+                  },
+                ]}
+              >
+                <Ionicons name="battery-charging-outline" size={14} color={colors.textPrimary} />
+                <Text style={[styles.bgActionText, { color: colors.textPrimary }]}>
+                  Set Battery to Unrestricted
+                </Text>
+              </Pressable>
+            )}
+
+            <View style={styles.bgButtonsGrid}>
+              <Pressable
+                onPress={() => void handleRefreshSchedule()}
+                disabled={isRefreshingSchedule || !isLoaded}
+                style={[
+                  styles.bgActionBtn,
+                  styles.bgHalfBtn,
+                  {
+                    backgroundColor: colors.cardBackground,
+                    borderColor: colors.border,
+                    opacity: isRefreshingSchedule || !isLoaded ? 0.65 : 1,
+                  },
+                ]}
+              >
+                {isRefreshingSchedule ? (
+                  <ActivityIndicator size="small" color={colors.textPrimary} />
+                ) : (
+                  <Ionicons name="refresh-outline" size={14} color={colors.textPrimary} />
+                )}
+                <Text style={[styles.bgActionText, { color: colors.textPrimary }]}>
+                  {isRefreshingSchedule ? 'Refreshing...' : 'Refresh Schedule'}
+                </Text>
+              </Pressable>
+
+              {showAndroidTestAlarmButton && (
+                <Pressable
+                  onPress={() => void handleTestAlarm10s()}
+                  style={[
+                    styles.bgActionBtn,
+                    styles.bgHalfBtn,
+                    {
+                      backgroundColor: colors.accentSubtle,
+                      borderColor: colors.accent,
+                    },
+                  ]}
+                >
+                  <Ionicons name="flash-outline" size={14} color={colors.accent} />
+                  <Text style={[styles.bgActionText, { color: colors.accent }]}>
+                    Test Alarm (10s)
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+
+            {scheduleSummary.mode === 'android-exact-alarm' && (
+              <View
+                style={[
+                  styles.diagBox,
+                  { backgroundColor: colors.windowBackground, borderColor: colors.border },
+                ]}
+              >
+                <Text style={[styles.diagText, { color: colors.textSecondary }]}>
+                  Next alarm:{' '}
+                  {scheduleSummary.nextScheduledAt
+                    ? formatNextOccurrenceLabel(
+                        scheduleSummary.nextScheduledAt,
+                        now,
+                        settings.timeFormat,
+                        { includeCountdown: false }
+                      )
+                    : 'None'}{' '}
+                  · {scheduleSummary.stagedFileCount} audio clips staged · Battery:{' '}
+                  {scheduleSummary.ignoringBatteryOptimizations ? 'Unrestricted' : 'Optimized'}
+                </Text>
+                {scheduleSummary.lastAlarmFiredMs !== null && (
+                  <Text style={[styles.diagText, { color: colors.textMuted }]}>
+                    Last alarm:{' '}
+                    {formatClockDisplay(
+                      new Date(scheduleSummary.lastAlarmFiredMs),
+                      settings.timeFormat,
+                      true
+                    )}{' '}
+                    ({scheduleSummary.lastAlarmStatus ?? 'ok'}
+                    {scheduleSummary.lastAlarmError ? ` — ${scheduleSummary.lastAlarmError}` : ''})
+                  </Text>
+                )}
+              </View>
+            )}
+
+            {(scheduleSummary.mode === 'repeating' || scheduleSummary.mode === 'rolling') &&
+              scheduleSummary.nextScheduledAt && (
+                <View
+                  style={[
+                    styles.diagBox,
+                    { backgroundColor: colors.windowBackground, borderColor: colors.border },
+                  ]}
+                >
+                  <Text style={[styles.diagText, { color: colors.textSecondary }]}>
+                    Next scheduled:{' '}
+                    {formatNextOccurrenceLabel(
+                      scheduleSummary.nextScheduledAt,
+                      now,
+                      settings.timeFormat,
+                      { includeCountdown: false }
+                    )}
+                  </Text>
+                </View>
+              )}
 
             <Text style={[styles.bgNote, { color: colors.textMuted }]}>
               {scheduleSummary.usingNativeAudioParity
-                ? 'Full background parity active: Android & iOS play the selected voice with your configured pre-roll bell, speech rate, and relative volume.'
-                : 'Expo Go preview mode uses system notification audio in the background. Build with EAS for full native bell, speed, volume, and exact-alarm support.'}
+                ? 'Background chimes play the selected voice with your configured pre-roll bell, speech rate, and relative volume.'
+                : 'Preview mode uses default notification audio in the background. Install a full app build for custom voice, bell, speed, volume, and exact-alarm playback.'}
             </Text>
           </View>
         </View>
@@ -1308,6 +1608,7 @@ function buildScheduleKey(s: TimeChimeSettings): string {
     voiceVolumePercent: s.voiceVolumePercent,
     speechRate: s.speechRate,
     bellEnabled: s.bellEnabled,
+    timeFormat: s.timeFormat,
   });
 }
 
@@ -1756,6 +2057,40 @@ const styles = StyleSheet.create({
   bgActionText: {
     fontSize: 13,
     fontWeight: '700',
+  },
+  bgButtonsGrid: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  bgHalfBtn: {
+    flex: 1,
+  },
+  diagBox: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 3,
+  },
+  diagText: {
+    fontSize: 11,
+    lineHeight: 15,
+  },
+  bannerHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 6,
+  },
+  bannerTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    flex: 1,
+  },
+  bannerBody: {
+    fontSize: 12,
+    lineHeight: 17,
+    marginBottom: 10,
   },
   bgNote: {
     fontSize: 11,

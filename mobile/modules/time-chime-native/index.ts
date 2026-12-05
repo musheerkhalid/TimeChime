@@ -7,6 +7,20 @@ export interface AndroidAlarmScheduleResult {
   exactAlarmAllowed: boolean;
 }
 
+export interface AndroidStagedState {
+  marker: string | null;
+  fileCount: number;
+  files: string[];
+}
+
+export interface AndroidDiagnostics {
+  nextTriggerMs: number | null;
+  lastFiredMs: number | null;
+  lastStatus: string | null;
+  lastError: string | null;
+  ignoringBatteryOptimizations: boolean;
+}
+
 interface TimeChimeNativeModuleInterface {
   clearIosActiveSounds(): Promise<number>;
   renderIosActiveSound(
@@ -19,10 +33,18 @@ interface TimeChimeNativeModuleInterface {
   ): Promise<string>;
   canScheduleExactAlarms(): Promise<boolean>;
   openExactAlarmSettings(): Promise<boolean>;
+  isIgnoringBatteryOptimizations(): Promise<boolean>;
+  openBatteryOptimizationSettings(): Promise<boolean>;
+  markSlotPlayed(slotBoundaryMs: number): Promise<void>;
+  getAndroidStagedState(): Promise<AndroidStagedState>;
+  setAndroidStagedMarker(marker: string): Promise<void>;
+  pruneAndroidStagedAudio(keepFilenames: string[]): Promise<number>;
   clearAndroidStagedAudio(): Promise<number>;
   stageAndroidAudioFile(sourceUri: string, targetFilename: string): Promise<string>;
   scheduleAndroidAlarmChain(configJson: string): Promise<AndroidAlarmScheduleResult>;
+  scheduleTestAndroidAlarm(delaySeconds: number): Promise<AndroidAlarmScheduleResult>;
   cancelAndroidAlarmChain(): Promise<void>;
+  getAndroidDiagnostics(): Promise<AndroidDiagnostics>;
 }
 
 const NativeTimeChime =
@@ -74,6 +96,38 @@ export async function openExactAlarmSettings(): Promise<boolean> {
   return NativeTimeChime.openExactAlarmSettings();
 }
 
+export async function isIgnoringBatteryOptimizations(): Promise<boolean> {
+  if (!NativeTimeChime || Platform.OS !== 'android') return false;
+  return NativeTimeChime.isIgnoringBatteryOptimizations();
+}
+
+export async function openBatteryOptimizationSettings(): Promise<boolean> {
+  if (!NativeTimeChime || Platform.OS !== 'android') return false;
+  return NativeTimeChime.openBatteryOptimizationSettings();
+}
+
+export async function markAndroidSlotPlayed(slotBoundaryMs: number): Promise<void> {
+  if (!NativeTimeChime || Platform.OS !== 'android') return;
+  await NativeTimeChime.markSlotPlayed(slotBoundaryMs);
+}
+
+export async function getAndroidStagedState(): Promise<AndroidStagedState> {
+  if (!NativeTimeChime || Platform.OS !== 'android') {
+    return { marker: null, fileCount: 0, files: [] };
+  }
+  return NativeTimeChime.getAndroidStagedState();
+}
+
+export async function setAndroidStagedMarker(marker: string): Promise<void> {
+  if (!NativeTimeChime || Platform.OS !== 'android') return;
+  await NativeTimeChime.setAndroidStagedMarker(marker);
+}
+
+export async function pruneAndroidStagedAudio(keepFilenames: string[]): Promise<number> {
+  if (!NativeTimeChime || Platform.OS !== 'android') return 0;
+  return NativeTimeChime.pruneAndroidStagedAudio(keepFilenames);
+}
+
 export async function clearAndroidStagedAudio(): Promise<number> {
   if (!NativeTimeChime || Platform.OS !== 'android') return 0;
   return NativeTimeChime.clearAndroidStagedAudio();
@@ -94,7 +148,27 @@ export async function scheduleAndroidAlarmChain(
   return NativeTimeChime.scheduleAndroidAlarmChain(configJson);
 }
 
+export async function scheduleTestAndroidAlarm(
+  delaySeconds: number = 10
+): Promise<AndroidAlarmScheduleResult | null> {
+  if (!NativeTimeChime || Platform.OS !== 'android') return null;
+  return NativeTimeChime.scheduleTestAndroidAlarm(delaySeconds);
+}
+
 export async function cancelAndroidAlarmChain(): Promise<void> {
   if (!NativeTimeChime || Platform.OS !== 'android') return;
   await NativeTimeChime.cancelAndroidAlarmChain();
+}
+
+export async function getAndroidDiagnostics(): Promise<AndroidDiagnostics> {
+  if (!NativeTimeChime || Platform.OS !== 'android') {
+    return {
+      nextTriggerMs: null,
+      lastFiredMs: null,
+      lastStatus: null,
+      lastError: null,
+      ignoringBatteryOptimizations: false,
+    };
+  }
+  return NativeTimeChime.getAndroidDiagnostics();
 }

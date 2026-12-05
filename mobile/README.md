@@ -59,8 +59,18 @@ Because iOS `.ipa` builds require macOS/Xcode locally, use **Expo Application Se
    eas build --platform android --profile preview
    eas build --platform android --profile production
    ```
-4. Build iOS Simulator or Device IPA (requires Apple Developer account for device/App Store builds):
-   ```powershell
-   eas build --platform ios --profile preview
-   eas build --platform ios --profile production
-   ```
+4. Build iOS (cloud Mac build via EAS — bundle ID `com.musheerkhalid.timechime`):
+   - **Physical iPhone (Ad-Hoc internal IPA)** — register test iPhone UDIDs once, then build:
+     ```powershell
+     eas device:create
+     eas build --platform ios --profile preview
+     ```
+   - **Mac iOS Simulator** (no Apple Developer account required):
+     ```powershell
+     eas build --platform ios --profile preview-simulator
+     ```
+   - **TestFlight / App Store** (`store` distribution):
+     ```powershell
+     eas build --platform ios --profile production
+     eas submit --platform ios --profile production
+     ```

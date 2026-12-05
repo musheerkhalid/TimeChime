@@ -11,7 +11,8 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   userInterfaceStyle: 'automatic',
   ios: {
     supportsTablet: true,
-    bundleIdentifier: 'com.timechime.app',
+    bundleIdentifier: 'com.musheerkhalid.timechime',
+    buildNumber: '1',
     infoPlist: {
       ITSAppUsesNonExemptEncryption: false,
     },

@@ -7,15 +7,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
-import android.media.MediaPlayer
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
-import java.io.File
 import java.util.Locale
 
 class TimeChimePlaybackService : Service() {
@@ -25,13 +20,13 @@ class TimeChimePlaybackService : Service() {
     const val EXTRA_SLOT_KEY = "tc_slot_key"
     const val EXTRA_HOUR = "tc_hour"
     const val EXTRA_MINUTE = "tc_minute"
-    const val ACTIVE_DIR_NAME = "timechime_active"
+    const val EXTRA_TRIGGER_MS = "tc_trigger_ms"
+    const val EXTRA_IS_TEST = "tc_is_test"
+    const val ACTIVE_DIR_NAME = TimeChimeAudioPlayer.ACTIVE_DIR_NAME
   }
 
-  private val handler = Handler(Looper.getMainLooper())
-  private var mediaPlayer: MediaPlayer? = null
+  private var audioPlayer: TimeChimeAudioPlayer? = null
   private var wakeLock: PowerManager.WakeLock? = null
-  private var safetyRunnable: Runnable? = null
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -39,6 +34,9 @@ class TimeChimePlaybackService : Service() {
     val slotKey = intent?.getStringExtra(EXTRA_SLOT_KEY) ?: ""
     val hour = intent?.getIntExtra(EXTRA_HOUR, -1) ?: -1
     val minute = intent?.getIntExtra(EXTRA_MINUTE, -1) ?: -1
+    val triggerMs = intent?.getLongExtra(EXTRA_TRIGGER_MS, System.currentTimeMillis())
+      ?: System.currentTimeMillis()
+    val isTest = intent?.getBooleanExtra(EXTRA_IS_TEST, false) ?: false
 
     ensureChannel()
     val label = if (hour >= 0 && minute >= 0) {
@@ -59,79 +57,57 @@ class TimeChimePlaybackService : Service() {
     }
 
     acquireWakeLock()
-    scheduleSafetyStop()
 
     val config = TimeChimeScheduleEngine.loadConfig(applicationContext)
-    if (config == null || slotKey.isEmpty()) {
+    val voiceId = config?.voiceId ?: "af_heart"
+    val volume = config?.voiceVolumePercent ?: 80
+    val rate = config?.speechRate ?: 1.0
+    val bell = config?.bellEnabled ?: false
+    val timeFormat = config?.timeFormat ?: "12h"
+
+    if (slotKey.isEmpty()) {
+      TimeChimeScheduleEngine.recordAlarmDiagnostic(
+        applicationContext,
+        System.currentTimeMillis(),
+        "skipped_empty_slot",
+        "No slot key provided"
+      )
       finishPlayback()
       return START_NOT_STICKY
     }
 
-    val activeDir = File(applicationContext.filesDir, ACTIVE_DIR_NAME)
-    val voiceFile = File(activeDir, "tc_${slotKey}.wav")
-    val bellFile = File(activeDir, "tc_bell.wav")
+    TimeChimeAudioPlayer.postSilentChimeNotification(
+      applicationContext,
+      hour,
+      minute,
+      voiceId,
+      timeFormat,
+      isTest
+    )
 
-    if (!voiceFile.exists()) {
-      finishPlayback()
-      return START_NOT_STICKY
+    if (!isTest) {
+      TimeChimeScheduleEngine.markSlotPlayed(applicationContext, triggerMs)
     }
 
-    val volume = (config.voiceVolumePercent.coerceIn(0, 100) / 100.0f)
-    val speechRate = config.speechRate.toFloat().coerceIn(0.5f, 2.0f)
-
-    if (config.bellEnabled && bellFile.exists()) {
-      playAudioFile(bellFile, volume, 1.0f) {
-        handler.postDelayed({
-          playAudioFile(voiceFile, volume, speechRate) {
-            finishPlayback()
-          }
-        }, 250L)
+    audioPlayer?.cancel()
+    val player = TimeChimeAudioPlayer(applicationContext)
+    audioPlayer = player
+    player.playSequence(voiceId, slotKey, volume, rate, bell) { played, error ->
+      val status = if (played) {
+        if (isTest) "test_played_service" else "played_service"
+      } else {
+        "missing_or_failed_service"
       }
-    } else {
-      playAudioFile(voiceFile, volume, speechRate) {
-        finishPlayback()
-      }
+      TimeChimeScheduleEngine.recordAlarmDiagnostic(
+        applicationContext,
+        System.currentTimeMillis(),
+        status,
+        error
+      )
+      finishPlayback()
     }
 
     return START_NOT_STICKY
-  }
-
-  private fun playAudioFile(
-    file: File,
-    volume: Float,
-    speed: Float,
-    onDone: () -> Unit
-  ) {
-    releaseMediaPlayer()
-    try {
-      val player = MediaPlayer().apply {
-        setAudioAttributes(
-          AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
-        )
-        setDataSource(file.absolutePath)
-        prepare()
-        setVolume(volume, volume)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && kotlin.math.abs(speed - 1.0f) > 0.01f) {
-          val params = playbackParams
-          params.speed = speed
-          playbackParams = params
-        }
-        setOnCompletionListener { onDone() }
-        setOnErrorListener { _, _, _ ->
-          onDone()
-          true
-        }
-        if (!isPlaying) {
-          start()
-        }
-      }
-      mediaPlayer = player
-    } catch (_: Exception) {
-      onDone()
-    }
   }
 
   private fun ensureChannel() {
@@ -172,27 +148,8 @@ class TimeChimePlaybackService : Service() {
     }
   }
 
-  private fun scheduleSafetyStop() {
-    safetyRunnable?.let { handler.removeCallbacks(it) }
-    val runnable = Runnable { finishPlayback() }
-    safetyRunnable = runnable
-    handler.postDelayed(runnable, 22_000L)
-  }
-
-  private fun releaseMediaPlayer() {
-    try {
-      mediaPlayer?.release()
-    } catch (_: Exception) {
-    } finally {
-      mediaPlayer = null
-    }
-  }
-
   private fun finishPlayback() {
-    safetyRunnable?.let { handler.removeCallbacks(it) }
-    safetyRunnable = null
-    handler.removeCallbacksAndMessages(null)
-    releaseMediaPlayer()
+    audioPlayer = null
     try {
       if (wakeLock?.isHeld == true) {
         wakeLock?.release()
@@ -211,7 +168,8 @@ class TimeChimePlaybackService : Service() {
   }
 
   override fun onDestroy() {
-    releaseMediaPlayer()
+    audioPlayer?.cancel()
+    audioPlayer = null
     try {
       if (wakeLock?.isHeld == true) {
         wakeLock?.release()

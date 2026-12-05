@@ -33,9 +33,70 @@ class TimeChimeNativeModule : Module() {
       true
     }
 
+    AsyncFunction("isIgnoringBatteryOptimizations") {
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      TimeChimeAlarmScheduler.isIgnoringBatteryOptimizations(context)
+    }
+
+    AsyncFunction("openBatteryOptimizationSettings") {
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+        return@AsyncFunction false
+      }
+      val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      context.startActivity(intent)
+      true
+    }
+
+    AsyncFunction("markSlotPlayed") { slotBoundaryMs: Double ->
+      val context = appContext.reactContext ?: return@AsyncFunction Unit
+      TimeChimeScheduleEngine.markSlotPlayed(context, slotBoundaryMs.toLong())
+      Unit
+    }
+
+    AsyncFunction("getAndroidStagedState") {
+      val context = appContext.reactContext
+        ?: return@AsyncFunction mapOf("marker" to null, "fileCount" to 0, "files" to emptyList<String>())
+      val dir = File(context.filesDir, TimeChimePlaybackService.ACTIVE_DIR_NAME)
+      val files = if (dir.exists()) {
+        dir.listFiles()?.filter { it.isFile && it.name.endsWith(".wav", ignoreCase = true) }
+          ?.map { it.name }?.sorted() ?: emptyList()
+      } else {
+        emptyList()
+      }
+      mapOf(
+        "marker" to TimeChimeScheduleEngine.getStagedMarker(context),
+        "fileCount" to files.size,
+        "files" to files
+      )
+    }
+
+    AsyncFunction("setAndroidStagedMarker") { marker: String ->
+      val context = appContext.reactContext ?: return@AsyncFunction Unit
+      TimeChimeScheduleEngine.setStagedMarker(context, marker)
+      Unit
+    }
+
+    AsyncFunction("pruneAndroidStagedAudio") { keepFilenames: List<String> ->
+      val context = appContext.reactContext ?: return@AsyncFunction 0
+      val dir = File(context.filesDir, TimeChimePlaybackService.ACTIVE_DIR_NAME)
+      if (!dir.exists()) return@AsyncFunction 0
+      val keepSet = keepFilenames.toSet()
+      var removed = 0
+      dir.listFiles()?.forEach { file ->
+        if (file.isFile && file.name.endsWith(".wav", ignoreCase = true) && !keepSet.contains(file.name)) {
+          if (file.delete()) removed += 1
+        }
+      }
+      removed
+    }
+
     AsyncFunction("clearAndroidStagedAudio") {
       val context = appContext.reactContext ?: return@AsyncFunction 0
       val dir = File(context.filesDir, TimeChimePlaybackService.ACTIVE_DIR_NAME)
+      TimeChimeScheduleEngine.setStagedMarker(context, null)
       if (!dir.exists()) return@AsyncFunction 0
       var removed = 0
       dir.listFiles()?.forEach { file ->
@@ -76,11 +137,40 @@ class TimeChimeNativeModule : Module() {
       )
     }
 
+    AsyncFunction("scheduleTestAndroidAlarm") { delaySeconds: Int ->
+      val context = appContext.reactContext
+        ?: throw IllegalStateException("React context unavailable")
+      val res = TimeChimeAlarmScheduler.scheduleTestAlarm(context, delaySeconds)
+      mapOf(
+        "scheduled" to res.scheduled,
+        "nextTriggerMs" to res.nextTriggerMs?.toDouble(),
+        "exactAlarmAllowed" to res.exactAlarmAllowed
+      )
+    }
+
     AsyncFunction("cancelAndroidAlarmChain") {
       val context = appContext.reactContext ?: return@AsyncFunction Unit
       TimeChimeScheduleEngine.clearConfig(context)
       TimeChimeAlarmScheduler.cancel(context)
       Unit
+    }
+
+    AsyncFunction("getAndroidDiagnostics") {
+      val context = appContext.reactContext ?: return@AsyncFunction mapOf(
+        "nextTriggerMs" to null,
+        "lastFiredMs" to null,
+        "lastStatus" to null,
+        "lastError" to null,
+        "ignoringBatteryOptimizations" to false
+      )
+      val diag = TimeChimeScheduleEngine.getDiagnostics(context)
+      mapOf(
+        "nextTriggerMs" to diag.nextTriggerMs?.toDouble(),
+        "lastFiredMs" to diag.lastFiredMs?.toDouble(),
+        "lastStatus" to diag.lastStatus,
+        "lastError" to diag.lastError,
+        "ignoringBatteryOptimizations" to TimeChimeAlarmScheduler.isIgnoringBatteryOptimizations(context)
+      )
     }
   }
 
