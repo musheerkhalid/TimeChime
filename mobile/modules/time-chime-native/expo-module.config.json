@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["TimeChimeNativeModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.timechimenative.TimeChimeNativeModule"]
+  }
+}

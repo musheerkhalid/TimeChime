@@ -1,0 +1,7 @@
+{
+  "name": "time-chime-native",
+  "version": "1.0.0",
+  "description": "Local Expo module for iOS dynamic Library/Sounds rendering and Android AlarmManager exact-alarm playback",
+  "main": "index.ts",
+  "private": true
+}

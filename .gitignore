@@ -19,3 +19,10 @@ dist/
 publish/
 TimeChime-Setup.exe
 
+## Mobile (React Native / Expo)
+mobile/node_modules/
+mobile/.expo/
+mobile/android/
+mobile/ios/
+mobile/dist/
+
