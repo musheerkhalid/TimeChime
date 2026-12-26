@@ -214,14 +214,6 @@ function main() {
   fs.writeFileSync(path.join(OUTPUT_VOICES_DIR, bellFilename), bellBuffer);
   totalBytes += bellBuffer.length;
 
-  // Copy app icon assets
-  const sourceIcon = path.join(REPO_ROOT, 'assets', 'app_icon.png');
-  if (fs.existsSync(sourceIcon)) {
-    for (const targetName of ['icon.png', 'adaptive-icon.png', 'splash-icon.png', 'favicon.png']) {
-      fs.copyFileSync(sourceIcon, path.join(MOBILE_ROOT, 'assets', targetName));
-    }
-  }
-
   // Remove legacy notificationSounds.json if present (assets are no longer duplicated in res/raw or Xcode resources)
   const soundsJsonPath = path.join(GENERATED_ASSETS_DIR, 'notificationSounds.json');
   if (fs.existsSync(soundsJsonPath)) {

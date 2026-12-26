@@ -19,15 +19,22 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   },
   android: {
     package: 'com.timechime.app',
+    versionCode: 1,
     adaptiveIcon: {
-      foregroundImage: './assets/adaptive-icon.png',
-      backgroundColor: '#18181B',
+      foregroundImage: './assets/android-icon-foreground.png',
+      backgroundImage: './assets/android-icon-background.png',
+      monochromeImage: './assets/android-icon-monochrome.png',
     },
     predictiveBackGestureEnabled: false,
     permissions: [
       'android.permission.POST_NOTIFICATIONS',
       'android.permission.SCHEDULE_EXACT_ALARM',
       'android.permission.RECEIVE_BOOT_COMPLETED',
+    ],
+    blockedPermissions: [
+      'android.permission.SYSTEM_ALERT_WINDOW',
+      'android.permission.READ_EXTERNAL_STORAGE',
+      'android.permission.WRITE_EXTERNAL_STORAGE',
     ],
   },
   web: {
@@ -46,7 +53,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     [
       'expo-notifications',
       {
-        icon: './assets/icon.png',
+        icon: './assets/notification-icon.png',
         color: '#3B82F6',
         enableRemoteNotifications: false,
       },
@@ -60,6 +67,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
         backgroundColor: '#18181B',
       },
     ],
+    './plugins/withReleaseSigning',
     'expo-background-task',
     'expo-font',
     [

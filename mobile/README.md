@@ -40,6 +40,10 @@ npm test
 npm run typecheck
 ```
 
+## Releasing on Google Play
+
+See [store/RELEASING-ANDROID.md](store/RELEASING-ANDROID.md) for the signed local build and Play Console answers.
+
 ## Building Android & iOS Installers from Windows (EAS Build)
 
 Because iOS `.ipa` builds require macOS/Xcode locally, use **Expo Application Services (EAS)** to build both Android and iOS binaries in the cloud straight from Windows:

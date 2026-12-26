@@ -6,6 +6,7 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -1577,6 +1578,16 @@ export function HomeScreen() {
             </Text>
           </Pressable>
         </View>
+        <Pressable
+          accessibilityRole="link"
+          hitSlop={8}
+          onPress={() => void Linking.openURL(PRIVACY_POLICY_URL).catch(() => undefined)}
+          style={styles.privacyLink}
+        >
+          <Text style={[styles.privacyLinkText, { color: colors.textSecondary }]}>
+            Privacy Policy
+          </Text>
+        </Pressable>
       </ScrollView>
 
       <TimePickerModal
@@ -1595,6 +1606,9 @@ export function HomeScreen() {
     </SafeAreaView>
   );
 }
+
+const PRIVACY_POLICY_URL =
+  'https://github.com/musheerkhalid/TimeChime/blob/main/mobile/PRIVACY.md';
 
 function buildScheduleKey(s: TimeChimeSettings): string {
   return JSON.stringify({
@@ -2112,5 +2126,13 @@ const styles = StyleSheet.create({
   },
   saveStatusText: {
     fontSize: 12,
+  },
+  privacyLink: {
+    alignSelf: 'center',
+    paddingVertical: 8,
+  },
+  privacyLinkText: {
+    fontSize: 12,
+    textDecorationLine: 'underline',
   },
 });

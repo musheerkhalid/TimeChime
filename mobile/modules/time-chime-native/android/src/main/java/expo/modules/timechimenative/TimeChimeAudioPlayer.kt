@@ -27,6 +27,12 @@ class TimeChimeAudioPlayer(private val context: Context) {
     const val ALERT_CHANNEL_ID = "timechime_alerts"
     const val ALERT_NOTIFICATION_ID = 4813
 
+    // The launcher icon renders as a solid square in the status bar, so use the
+    // white silhouette that the expo-notifications config plugin generates.
+    fun resolveSmallIcon(context: Context): Int =
+      context.resources.getIdentifier("notification_icon", "drawable", context.packageName)
+        .takeIf { it != 0 } ?: android.R.drawable.ic_lock_idle_alarm
+
     fun postSilentChimeNotification(
       context: Context,
       hour: Int,
@@ -78,8 +84,7 @@ class TimeChimeAudioPlayer(private val context: Context) {
           null
         }
 
-        val smallIcon = context.applicationInfo.icon.takeIf { it != 0 }
-          ?: android.R.drawable.ic_lock_idle_alarm
+        val smallIcon = resolveSmallIcon(context)
 
         val notification = NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
           .setContentTitle(title)

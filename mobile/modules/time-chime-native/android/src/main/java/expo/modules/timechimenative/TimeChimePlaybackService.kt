@@ -129,7 +129,7 @@ class TimeChimePlaybackService : Service() {
   }
 
   private fun buildNotification(contentText: String): Notification {
-    val smallIcon = applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_lock_idle_alarm
+    val smallIcon = TimeChimeAudioPlayer.resolveSmallIcon(this)
     return NotificationCompat.Builder(this, CHANNEL_ID)
       .setContentTitle("Time Chime")
       .setContentText(contentText)
